@@ -90,3 +90,28 @@ def test_seeded_docks_carry_their_charger_codes(client):
     codes = {p["name"]: p["fits_codes"] for p in client.get("/api/products").get_json()}
     assert codes["Titan TXP charger dock A"] == "267RY"
     assert codes["Titan TXP charger dock B"] == "52UCW"
+
+
+def test_shots_that_need_the_battery_are_flagged(client, make_product):
+    pid = make_product(name="Titan TXP 18V undershelf battery holder")
+    L = checks(client, pid)
+    need = [c["label"] for c in L if c["needs_item"]]
+    assert len(need) == 4 and any("Video" in x for x in need) and not any("Empty" in x for x in need)
+    p = product(client, pid)
+    assert p["item_word"] == "battery" and p["photos_item_left"] == 4
+    client.put(f"/api/photo-checks/{L[0]['id']}", json={"taken": True})
+    client.put(f"/api/photo-checks/{L[4]['id']}", json={"needs_item": 1})
+    assert product(client, pid)["photos_item_left"] == 4
+    assert product(client, make_product(name="Erbauer EXT 18V charger dock"))["item_word"] == "charger"
+
+
+def test_upgrade_flags_existing_shots(client, make_product):
+    pid = make_product(name="Holder")
+    with tracker.app.app_context():
+        c = tracker.db()
+        c.execute("ALTER TABLE photo_checks RENAME TO pc_old")
+        c.execute("CREATE TABLE photo_checks AS SELECT id,product_id,label,taken,uploaded,rank FROM pc_old")
+        c.execute("DROP TABLE pc_old")
+        c.commit()
+    tracker.init_db()
+    assert sum(c["needs_item"] for c in checks(client, pid)) == 4
