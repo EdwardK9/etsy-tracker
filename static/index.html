@@ -321,7 +321,7 @@ async function products() {
   $('#main').innerHTML = `
 <div class="top"><h1>Products</h1><span class="sp"></span><a class="b alt" href="/api/export/products.csv">Export CSV</a><button class="b" onclick="editProduct()">+ New product</button></div>
   <div class="wrap"><table><tr><th>Product</th><th>SKU</th><th class="r">Price</th><th class="r">Unit cost</th><th class="r">Margin</th><th class="r">Stock</th><th>Listing photos</th><th>Bambuddy</th><th></th></tr>
-  ${PRODUCTS.map(p => `<tr style="${p.active ? '' : 'opacity:.5'}"><td>${esc(p.name)}</td><td class="mute">${esc(p.sku)}</td>
+  ${PRODUCTS.map(p => `<tr style="${p.active ? '' : 'opacity:.5'}"><td>${esc(p.name)}${p.fits_codes ? `<div class="mute" style="font-size:12px">Fits Screwfix: ${p.fits_codes.split(', ').map(c => `<a href="https://www.screwfix.com/search?search=${encodeURIComponent(c)}" target="_blank" rel="noopener" style="color:inherit">${esc(c)}</a>`).join(', ')}</div>` : ''}</td><td class="mute">${esc(p.sku)}</td>
     <td class="r">${money(p.price)}</td><td class="r" title="Print ${money(p.unit_cost)} + packaging ${money(p.pack_cost)}">${money(p.full_cost)}</td><td class="r ${cls(p.margin_est)}">${money(p.margin_est)}</td>
     <td class="r ${!p.made_to_order && p.reorder_at && p.stock <= p.reorder_at ? 'bad' : ''}">${p.made_to_order ? '<span class="mute" title="Print per order">per order</span>' : p.stock}</td>
     <td>${photoPill(p)}</td>
@@ -384,6 +384,7 @@ function editProduct(id) {
   <div class="grid">
     <div class="full"><label>Name</label><input id="f_name" value="${esc(p.name)}"></div>
     <div><label>SKU (matches Etsy SKU on import)</label><input id="f_sku" value="${esc(p.sku)}"></div>
+    <div><label>Fits Screwfix codes (comma separated)</label><input id="f_fits" placeholder="e.g. 267RY, 52UCW" value="${esc(p.fits_codes || '')}"></div>
     <div><label>Selling price (${cur()}) <button class="g" id="f_calc" type="button" style="margin-left:6px;padding:2px 9px">✨ Calculate</button></label><input id="f_price" type="number" step="0.01" value="${p.price}"></div>
     <div class="full"><div class="note" style="margin:0">
       <b>Filament cost from Bambuddy</b> — link the print you sliced for this product and its weight/cost per plate are pulled in (using the spool prices you entered in Bambuddy).
@@ -491,7 +492,7 @@ function editProduct(id) {
   });
   $('#bbgo', m).onclick = search;
   $('#save', m).onclick = () => safe(async () => {
-    const body = {name: $('#f_name', m).value, sku: $('#f_sku', m).value, price: $('#f_price', m).value, archive_id: arch.id, archive_name: arch.name,
+    const body = {name: $('#f_name', m).value, sku: $('#f_sku', m).value, fits_codes: $('#f_fits', m).value, price: $('#f_price', m).value, archive_id: arch.id, archive_name: arch.name,
       plate_grams: $('#f_grams', m).value, plate_cost: $('#f_pcost', m).value, items_per_plate: $('#f_ipp', m).value, pack_qty: $('#f_pq', m).value, var_map: VM.filter(x => String(x.match).trim()).map(x => ({match: String(x.match).trim(), mult: +x.mult || 1, price: +x.price || 0})), extra_cost: $('#f_extra', m).value,
       plate_energy: $('#f_energy', m).value, labour_minutes: $('#f_lab', m).value, print_minutes: $('#f_min', m).value, reorder_at: $('#f_re', m).value, restock_to: $('#f_rt', m).value, made_to_order: $('#f_mto', m).checked, notes: $('#f_notes', m).value, active: $('#f_active', m).checked};
     const saved = await api(id ? 'PUT' : 'POST', id ? `/api/products/${id}` : '/api/products', body);

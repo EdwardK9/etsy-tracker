@@ -243,7 +243,7 @@ PRODUCT_MIGRATIONS = [
     ("etsy_state", "TEXT DEFAULT ''"), ("etsy_views", "INTEGER DEFAULT 0"), ("etsy_favs", "INTEGER DEFAULT 0"),
     ("etsy_qty", "INTEGER"), ("etsy_synced", "TEXT DEFAULT ''"),
     ("l_var_name", "TEXT DEFAULT ''"), ("l_var_options", "TEXT DEFAULT ''"), ("l_personalisation", "TEXT DEFAULT ''"),
-    ("photo_list_init", "INTEGER DEFAULT 0"),
+    ("photo_list_init", "INTEGER DEFAULT 0"), ("fits_codes", "TEXT DEFAULT ''"),
 ]
 TEMPLATE_MIGRATIONS = [
     ("var_name", "TEXT DEFAULT ''"), ("var_source", "TEXT DEFAULT 'none'"), ("var_options", "TEXT DEFAULT ''"),
@@ -491,6 +491,16 @@ def set_setting(k, v):
     db().execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, str(v)))
 
 
+def clean_codes(v):
+    """Screwfix (or other shop) product codes this fits: one list, comma separated, upper case, no repeats."""
+    out = []
+    for c in re.split(r"[,;\s]+", str(v or "")):
+        c = c.strip().upper()
+        if c and c not in out:
+            out.append(c)
+    return ", ".join(out)
+
+
 # ---------------------------------------------------------------- listing photo checklist
 def photo_kind(name):
     n = (name or "").lower()
@@ -629,6 +639,7 @@ def api_products():
                      (1 if d.get("made_to_order") else 0, int(num(d.get("restock_to"))), max(int(num(d.get("pack_qty"), 1)), 1), pid))
         if "var_map" in d:
             db().execute("UPDATE products SET var_map=? WHERE id=?", (json.dumps(parse_var_map(json.dumps(d["var_map"]))), pid))
+        db().execute("UPDATE products SET fits_codes=? WHERE id=?", (clean_codes(d.get("fits_codes")), pid))
         db().execute("INSERT INTO history(product_id,kind,value) VALUES(?,?,?)", (pid, "price", num(d.get("price"))))
         p = one("SELECT * FROM products WHERE id=?", (pid,))
         db().execute("INSERT INTO history(product_id,kind,value) VALUES(?,?,?)", (pid, "cost", unit_cost_of(p)))
@@ -677,6 +688,8 @@ def api_product(pid):
         new["archive_id"] = d["archive_id"] or None
     if "active" in d:
         new["active"] = 1 if d["active"] else 0
+    if "fits_codes" in d:
+        db().execute("UPDATE products SET fits_codes=? WHERE id=?", (clean_codes(d["fits_codes"]), pid))
     save_product(new, old)
     return jsonify({"ok": True})
 
@@ -2870,13 +2883,13 @@ def seed_measurements():
 
 # Final designs as of Dec 2026. Added once; anything already in the app with the same name is skipped.
 SEED_PRODUCTS = [
-    ("Titan TXP 18V undershelf battery holder", "Final design: v16 (fit confirmed 25 Nov)."),
-    ("Erbauer 12V undershelf battery holder", "Final design: v23 (fit confirmed 25 Nov)."),
-    ("Titan TXP 18V tool holder (rail stub)", "Fit confirmed on v5. Latest build v7 (deeper contact pocket, front wedge removed) is not test-fitted yet."),
-    ("Erbauer EXT 18V tool holder (rail stub)", "Fit confirmed on v5. Latest build v6 (v5 with the front wedge removed)."),
-    ("Titan TXP charger dock A (charger SKU ...267RY)", "Single-port Titan charger A. Latest build v3 (taller pads), not test-fitted yet. Charger hangs on 3x12 screws."),
-    ("Titan TXP charger dock B (charger SKU ...52UCW)", "Single-port Titan charger B. Latest build v3 (pads swapped and raised), not test-fitted yet. Charger hangs on 3x12 screws."),
-    ("Erbauer EXT 18V charger dock", "Latest build v2 (top pads raised), not test-fitted yet. Charger hangs on 3x12 screws."),
+    ("Titan TXP 18V undershelf battery holder", "", "Final design: v16 (fit confirmed 25 Nov)."),
+    ("Erbauer 12V undershelf battery holder", "", "Final design: v23 (fit confirmed 25 Nov)."),
+    ("Titan TXP 18V tool holder (rail stub)", "", "Fit confirmed on v5. Latest build v7 (deeper contact pocket, front wedge removed) is not test-fitted yet."),
+    ("Erbauer EXT 18V tool holder (rail stub)", "", "Fit confirmed on v5. Latest build v6 (v5 with the front wedge removed)."),
+    ("Titan TXP charger dock A", "267RY", "Single-port Titan charger A. Latest build v3 (taller pads), not test-fitted yet. Charger hangs on 3x12 screws."),
+    ("Titan TXP charger dock B", "52UCW", "Single-port Titan charger B. Latest build v3 (pads swapped and raised), not test-fitted yet. Charger hangs on 3x12 screws."),
+    ("Erbauer EXT 18V charger dock", "", "Latest build v2 (top pads raised), not test-fitted yet. Charger hangs on 3x12 screws."),
 ]
 
 
@@ -2884,10 +2897,10 @@ def seed_products():
     con = sqlite3.connect(DB_PATH)
     if not con.execute("SELECT value FROM settings WHERE key='products_seeded'").fetchone():
         have = {r[0].strip().lower() for r in con.execute("SELECT name FROM products")}
-        for name, notes in SEED_PRODUCTS:
+        for name, codes, notes in SEED_PRODUCTS:
             if name.lower() in have:
                 continue
-            pid = con.execute("INSERT INTO products(name,notes) VALUES(?,?)", (name, notes)).lastrowid
+            pid = con.execute("INSERT INTO products(name,fits_codes,notes) VALUES(?,?,?)", (name, codes, notes)).lastrowid
             con.execute("INSERT INTO history(product_id,kind,value) VALUES(?,?,?)", (pid, "price", 0))
             ensure_photo_list(con, pid)
         con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('products_seeded','1')")

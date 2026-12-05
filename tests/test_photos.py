@@ -74,3 +74,19 @@ def test_seed_products_once_and_skips_existing(client, make_product):
     assert len(names) == len(tracker.SEED_PRODUCTS)
     assert names.count("Erbauer 12V undershelf battery holder") == 1
     assert all(p["photos_total"] == 9 for p in client.get("/api/products").get_json())
+
+
+def test_fits_screwfix_codes(client, make_product):
+    pid = make_product(fits_codes="267ry, 52UCW;267RY")
+    assert product(client, pid)["fits_codes"] == "267RY, 52UCW"
+    client.put(f"/api/products/{pid}", json={"fits_codes": " 12abc "})
+    assert product(client, pid)["fits_codes"] == "12ABC"
+    client.put(f"/api/products/{pid}", json={"price": 12})  # leaving it out keeps it
+    assert product(client, pid)["fits_codes"] == "12ABC"
+
+
+def test_seeded_docks_carry_their_charger_codes(client):
+    tracker.seed_products()
+    codes = {p["name"]: p["fits_codes"] for p in client.get("/api/products").get_json()}
+    assert codes["Titan TXP charger dock A"] == "267RY"
+    assert codes["Titan TXP charger dock B"] == "52UCW"
