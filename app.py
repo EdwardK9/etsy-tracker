@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
 
-VERSION = "0.34.1"
+VERSION = "0.35.0"
 DB_PATH = os.environ.get("DB_PATH", "/data/etsy.db")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
@@ -198,6 +198,14 @@ CREATE TABLE IF NOT EXISTS measure_values (
   unit TEXT DEFAULT 'mm',
   rank INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS photo_checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  taken INTEGER DEFAULT 0,
+  uploaded INTEGER DEFAULT 0,
+  rank INTEGER DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS product_supplies (
   product_id INTEGER NOT NULL,
   supply_id INTEGER NOT NULL,
@@ -235,6 +243,7 @@ PRODUCT_MIGRATIONS = [
     ("etsy_state", "TEXT DEFAULT ''"), ("etsy_views", "INTEGER DEFAULT 0"), ("etsy_favs", "INTEGER DEFAULT 0"),
     ("etsy_qty", "INTEGER"), ("etsy_synced", "TEXT DEFAULT ''"),
     ("l_var_name", "TEXT DEFAULT ''"), ("l_var_options", "TEXT DEFAULT ''"), ("l_personalisation", "TEXT DEFAULT ''"),
+    ("photo_list_init", "INTEGER DEFAULT 0"),
 ]
 TEMPLATE_MIGRATIONS = [
     ("var_name", "TEXT DEFAULT ''"), ("var_source", "TEXT DEFAULT 'none'"), ("var_options", "TEXT DEFAULT ''"),
@@ -346,6 +355,8 @@ def init_db():
     for k, v in DEFAULT_SETTINGS.items():
         con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     seed_templates(con)
+    for (pid,) in con.execute("SELECT id FROM products WHERE photo_list_init=0").fetchall():
+        ensure_photo_list(con, pid)
     con.commit()
     con.close()
 
@@ -480,6 +491,101 @@ def set_setting(k, v):
     db().execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (k, str(v)))
 
 
+# ---------------------------------------------------------------- listing photo checklist
+def photo_kind(name):
+    n = (name or "").lower()
+    if "charger" in n or "dock" in n:
+        return "dock"
+    if "stub" in n or "tool" in n:
+        return "stub"
+    return "holder"
+
+
+def default_photo_list(name):
+    """The agreed listing shots. Battery holders go under a shelf, so their shots are taken from below the shelf edge."""
+    kind = photo_kind(name)
+    thing, fitted, where, action = {
+        "holder": ("holder", "battery fitted", "under the shelf", "sliding the battery in"),
+        "stub": ("tool holder", "tool hung on it", "on the wall", "sliding the tool on"),
+        "dock": ("dock", "charger fitted", "on the wall", "hanging the charger on"),
+    }[kind]
+    angle = "from below the shelf edge" if kind == "holder" else "mounted " + where
+    return [
+        f"Hero: three-quarter view {angle}, {fitted}",
+        f"Side-on view {where}, {fitted}",
+        "Fit close-up: " + {"holder": "battery sitting flush in the holder", "stub": "tool seated on the rail",
+                            "dock": "charger sitting on the screws and pads"}[kind],
+        f"Empty {thing} mounted {where}",
+        f"Empty {thing} on a clean background",
+        "Back / mounting view: screw holes, countersinks, engraved brand and version",
+        "Material and colour close-up (matte PLA vs PETG)",
+        "What's in the box: " + ("holder, 4x30 screws and wall plugs" if kind != "dock" else "dock plus all screws and wall plugs"),
+        f"Video (5-15 s): {action}",
+    ]
+
+
+def ensure_photo_list(con, pid):
+    """Give a product the default checklist the first time. Once set up, an emptied list stays empty."""
+    r = con.execute("SELECT name, photo_list_init FROM products WHERE id=?", (pid,)).fetchone()
+    if not r or r[1]:
+        return
+    if not con.execute("SELECT 1 FROM photo_checks WHERE product_id=? LIMIT 1", (pid,)).fetchone():
+        for i, label in enumerate(default_photo_list(r[0])):
+            con.execute("INSERT INTO photo_checks(product_id,label,rank) VALUES(?,?,?)", (pid, label, i))
+    con.execute("UPDATE products SET photo_list_init=1 WHERE id=?", (pid,))
+
+
+def photo_checks_of(pid):
+    return rows("SELECT id,label,taken,uploaded FROM photo_checks WHERE product_id=? ORDER BY rank,id", (pid,))
+
+
+@app.route("/api/products/<int:pid>/photo-checks", methods=["GET", "POST"])
+def api_photo_checks(pid):
+    if not one("SELECT id FROM products WHERE id=?", (pid,)):
+        return jsonify({"error": "not found"}), 404
+    if request.method == "POST":
+        label = str((request.get_json(force=True) or {}).get("label") or "").strip()
+        if not label:
+            return jsonify({"error": "Type what the photo is first."}), 400
+        n = one("SELECT COALESCE(MAX(rank),-1) AS m FROM photo_checks WHERE product_id=?", (pid,))["m"]
+        db().execute("INSERT INTO photo_checks(product_id,label,rank) VALUES(?,?,?)", (pid, label, n + 1))
+        db().execute("UPDATE products SET photo_list_init=1 WHERE id=?", (pid,))
+        db().commit()
+    else:
+        ensure_photo_list(db(), pid)
+        db().commit()
+    return jsonify(photo_checks_of(pid))
+
+
+@app.route("/api/products/<int:pid>/photo-checks/reset", methods=["POST"])
+def api_photo_checks_reset(pid):
+    if not one("SELECT id FROM products WHERE id=?", (pid,)):
+        return jsonify({"error": "not found"}), 404
+    db().execute("DELETE FROM photo_checks WHERE product_id=?", (pid,))
+    db().execute("UPDATE products SET photo_list_init=0 WHERE id=?", (pid,))
+    ensure_photo_list(db(), pid)
+    db().commit()
+    return jsonify(photo_checks_of(pid))
+
+
+@app.route("/api/photo-checks/<int:cid>", methods=["PUT", "DELETE"])
+def api_photo_check(cid):
+    if request.method == "DELETE":
+        db().execute("DELETE FROM photo_checks WHERE id=?", (cid,))
+        db().commit()
+        return jsonify({"ok": True})
+    d = request.get_json(force=True) or {}
+    if "label" in d and str(d["label"]).strip():
+        db().execute("UPDATE photo_checks SET label=? WHERE id=?", (str(d["label"]).strip(), cid))
+    for k in ("taken", "uploaded"):
+        if k in d:
+            db().execute(f"UPDATE photo_checks SET {k}=? WHERE id=?", (1 if d[k] else 0, cid))
+    if d.get("uploaded"):  # can't upload a photo you haven't taken
+        db().execute("UPDATE photo_checks SET taken=1 WHERE id=?", (cid,))
+    db().commit()
+    return jsonify({"ok": True})
+
+
 # ---------------------------------------------------------------- products
 def product_rows():
     ps = rows("""
@@ -487,7 +593,10 @@ def product_rows():
         COALESCE((SELECT SUM(qty_good) FROM batches b WHERE b.product_id=p.id),0) AS made,
         COALESCE((SELECT SUM(qty_failed) FROM batches b WHERE b.product_id=p.id),0) AS failed,
         COALESCE((SELECT SUM(qty*mult) FROM sales s WHERE s.product_id=p.id),0) AS sold,
-        (SELECT COUNT(*) FROM product_images i WHERE i.product_id=p.id) AS n_images
+        (SELECT COUNT(*) FROM product_images i WHERE i.product_id=p.id) AS n_images,
+        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id) AS photos_total,
+        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.taken=1) AS photos_taken,
+        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.uploaded=1) AS photos_uploaded
       FROM products p ORDER BY p.active DESC, p.name COLLATE NOCASE""")
     pack = {r["product_id"]: r["c"] for r in rows(
         "SELECT ps.product_id, SUM(ps.qty*s.unit_cost) AS c FROM product_supplies ps JOIN supplies s ON s.id=ps.supply_id GROUP BY ps.product_id")}
@@ -515,6 +624,7 @@ def api_products():
              num(d.get("extra_cost")), int(num(d.get("print_minutes"))), int(num(d.get("reorder_at"))),
              1 if d.get("active", 1) else 0, d.get("notes", ""), num(d.get("plate_energy")), int(num(d.get("labour_minutes")))))
         pid = cur.lastrowid
+        ensure_photo_list(db(), pid)
         db().execute("UPDATE products SET made_to_order=?, restock_to=?, pack_qty=? WHERE id=?",
                      (1 if d.get("made_to_order") else 0, int(num(d.get("restock_to"))), max(int(num(d.get("pack_qty"), 1)), 1), pid))
         if "var_map" in d:
@@ -538,6 +648,7 @@ def api_product(pid):
             return jsonify({"error": "Product has sales/batches. Mark it inactive instead."}), 400
         db().execute("DELETE FROM history WHERE product_id=?", (pid,))
         db().execute("DELETE FROM product_supplies WHERE product_id=?", (pid,))
+        db().execute("DELETE FROM photo_checks WHERE product_id=?", (pid,))
         for fr in rows("SELECT filename FROM product_files WHERE product_id=?", (pid,)):
             try:
                 os.remove(os.path.join(FILE_DIR, fr["filename"]))
@@ -2757,8 +2868,36 @@ def seed_measurements():
     con.close()
 
 
+# Final designs as of Dec 2026. Added once; anything already in the app with the same name is skipped.
+SEED_PRODUCTS = [
+    ("Titan TXP 18V undershelf battery holder", "Final design: v16 (fit confirmed 25 Nov)."),
+    ("Erbauer 12V undershelf battery holder", "Final design: v23 (fit confirmed 25 Nov)."),
+    ("Titan TXP 18V tool holder (rail stub)", "Fit confirmed on v5. Latest build v7 (deeper contact pocket, front wedge removed) is not test-fitted yet."),
+    ("Erbauer EXT 18V tool holder (rail stub)", "Fit confirmed on v5. Latest build v6 (v5 with the front wedge removed)."),
+    ("Titan TXP charger dock A (charger SKU ...267RY)", "Single-port Titan charger A. Latest build v3 (taller pads), not test-fitted yet. Charger hangs on 3x12 screws."),
+    ("Titan TXP charger dock B (charger SKU ...52UCW)", "Single-port Titan charger B. Latest build v3 (pads swapped and raised), not test-fitted yet. Charger hangs on 3x12 screws."),
+    ("Erbauer EXT 18V charger dock", "Latest build v2 (top pads raised), not test-fitted yet. Charger hangs on 3x12 screws."),
+]
+
+
+def seed_products():
+    con = sqlite3.connect(DB_PATH)
+    if not con.execute("SELECT value FROM settings WHERE key='products_seeded'").fetchone():
+        have = {r[0].strip().lower() for r in con.execute("SELECT name FROM products")}
+        for name, notes in SEED_PRODUCTS:
+            if name.lower() in have:
+                continue
+            pid = con.execute("INSERT INTO products(name,notes) VALUES(?,?)", (name, notes)).lastrowid
+            con.execute("INSERT INTO history(product_id,kind,value) VALUES(?,?,?)", (pid, "price", 0))
+            ensure_photo_list(con, pid)
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('products_seeded','1')")
+        con.commit()
+    con.close()
+
+
 init_db()
 seed_measurements()
+seed_products()
 threading.Thread(target=_backup_loop, daemon=True).start()
 threading.Thread(target=_autosync_loop, daemon=True).start()
 

@@ -320,13 +320,61 @@ const card = (l, v, c = '', i = '', x = '') => `<div class="card ${x}"><div clas
 async function products() {
   $('#main').innerHTML = `
 <div class="top"><h1>Products</h1><span class="sp"></span><a class="b alt" href="/api/export/products.csv">Export CSV</a><button class="b" onclick="editProduct()">+ New product</button></div>
-  <div class="wrap"><table><tr><th>Product</th><th>SKU</th><th class="r">Price</th><th class="r">Unit cost</th><th class="r">Margin</th><th class="r">Stock</th><th>Bambuddy</th><th></th></tr>
+  <div class="wrap"><table><tr><th>Product</th><th>SKU</th><th class="r">Price</th><th class="r">Unit cost</th><th class="r">Margin</th><th class="r">Stock</th><th>Listing photos</th><th>Bambuddy</th><th></th></tr>
   ${PRODUCTS.map(p => `<tr style="${p.active ? '' : 'opacity:.5'}"><td>${esc(p.name)}</td><td class="mute">${esc(p.sku)}</td>
     <td class="r">${money(p.price)}</td><td class="r" title="Print ${money(p.unit_cost)} + packaging ${money(p.pack_cost)}">${money(p.full_cost)}</td><td class="r ${cls(p.margin_est)}">${money(p.margin_est)}</td>
     <td class="r ${!p.made_to_order && p.reorder_at && p.stock <= p.reorder_at ? 'bad' : ''}">${p.made_to_order ? '<span class="mute" title="Print per order">per order</span>' : p.stock}</td>
+    <td>${photoPill(p)}</td>
     <td>${p.archive_id ? `<span class="pill" title="${esc(p.archive_name)}">linked · ${p.plate_grams}g/plate</span> <button class="g" onclick="refreshBB(${p.id})">↻</button>` : '<span class="mute">—</span>'}</td>
-    <td><button class="g" onclick="editProduct(${p.id})">Edit</button> <button class="g" onclick="history(${p.id})">History</button> <a class="g" style="text-decoration:none;display:inline-block" href="/api/products/${p.id}/pdf" title="PDF of its measurements and photos">PDF</a></td></tr>`).join('') || '<tr><td colspan=8 class="mute">No products yet — add your first one.</td></tr>'}
+    <td><button class="g" onclick="editProduct(${p.id})">Edit</button> <button class="g" onclick="history(${p.id})">History</button> <a class="g" style="text-decoration:none;display:inline-block" href="/api/products/${p.id}/pdf" title="PDF of its measurements and photos">PDF</a></td></tr>`).join('') || '<tr><td colspan=9 class="mute">No products yet — add your first one.</td></tr>'}
   </table></div>`;
+}
+function photoPill(p) {
+  const t = p.photos_total, u = p.photos_uploaded, k = p.photos_taken;
+  const txt = !t ? 'Set up' : u >= t ? `✓ All ${t} uploaded` : `${u}/${t} uploaded`;
+  return `<button class="g ${t && u >= t ? 'good' : ''}" title="${t ? `${k} of ${t} taken, ${u} uploaded` : 'Photo checklist'}" onclick="photoChecklist(${p.id})">${txt}</button>`;
+}
+function photoChecklist(id) {
+  const p = PRODUCTS.find(x => x.id === id) || {};
+  const m = modal(`<h2 style="margin-top:0">Listing photos — ${esc(p.name)}</h2>
+    <div class="note" style="margin-top:0">Tick <b>Taken</b> when you've shot it and <b>Uploaded</b> once it's on this product's photos (they go to Etsy with the listing). Click any line to reword it.</div>
+    <div id="pc_sum" style="margin:8px 0;font-weight:600"></div>
+    <div class="wrap"><table class="nosort"><tr><th>Shot</th><th style="text-align:center">Taken</th><th style="text-align:center">Uploaded</th><th></th></tr><tbody id="pc_rows"></tbody></table></div>
+    <div class="bar" style="margin:10px 0"><input id="pc_new" placeholder="Add another shot…" style="flex:1"><button class="b alt" id="pc_add">Add</button></div>
+    <div id="pc_imgs" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0"></div>
+    <div class="bar"><label class="b alt" style="cursor:pointer;margin:0">+ Upload photos<input type="file" multiple accept="image/png,image/jpeg,image/gif" hidden id="pc_file"></label>
+      <span class="sp"></span><button class="g" id="pc_reset">Reset to default list</button><button class="b" id="pc_close">Done</button></div>`);
+  let L = [];
+  const draw = () => {
+    const t = L.length, k = L.filter(c => c.taken).length, u = L.filter(c => c.uploaded).length;
+    $('#pc_sum', m).innerHTML = !t ? '<span class="mute">No shots on the list.</span>' : u >= t ? `<span class="good">✓ All ${t} shots taken and uploaded</span>` : `${k} of ${t} taken · ${u} of ${t} uploaded`;
+    $('#pc_rows', m).innerHTML = L.map(c => `<tr><td><input data-lab="${c.id}" value="${esc(c.label)}" style="border:none;background:transparent;width:100%;padding:2px 0;${c.uploaded ? 'text-decoration:line-through;opacity:.6' : ''}"></td>
+      <td style="text-align:center"><input type="checkbox" style="width:auto" data-k="taken" data-id="${c.id}" ${c.taken ? 'checked' : ''}></td>
+      <td style="text-align:center"><input type="checkbox" style="width:auto" data-k="uploaded" data-id="${c.id}" ${c.uploaded ? 'checked' : ''}></td>
+      <td><button class="g" data-rm="${c.id}" title="Remove from this product's list">✕</button></td></tr>`).join('');
+    m.querySelectorAll('[data-k]').forEach(b => b.onchange = () => safe(async () => {
+      await api('PUT', `/api/photo-checks/${b.dataset.id}`, {[b.dataset.k]: b.checked}); load();
+    }));
+    m.querySelectorAll('[data-lab]').forEach(i => i.onchange = () => safe(async () => { await api('PUT', `/api/photo-checks/${i.dataset.lab}`, {label: i.value}); load(); }));
+    m.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => safe(async () => { await api('DELETE', `/api/photo-checks/${b.dataset.rm}`); load(); }));
+  };
+  const load = () => safe(async () => { L = await api('GET', `/api/products/${id}/photo-checks`); draw(); });
+  const loadImgs = () => safe(async () => {
+    const I = await api('GET', `/api/products/${id}/images`);
+    $('#pc_imgs', m).innerHTML = I.map(im => `<img src="/api/images/${im.id}/file" style="width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line)">`).join('') || '<span class="mute" style="font-size:12px">No photos uploaded yet</span>';
+  });
+  const add = () => safe(async () => { const v = $('#pc_new', m).value.trim(); if (!v) return; L = await api('POST', `/api/products/${id}/photo-checks`, {label: v}); $('#pc_new', m).value = ''; draw(); });
+  $('#pc_add', m).onclick = add;
+  $('#pc_new', m).onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+  $('#pc_reset', m).onclick = () => confirm('Put back the default shot list for this product? Your ticks and changes on it are cleared.') && safe(async () => { L = await api('POST', `/api/products/${id}/photo-checks/reset`); draw(); });
+  $('#pc_file', m).onchange = e => safe(async () => {
+    const fd = new FormData(); [...e.target.files].forEach(f => fd.append('files', f));
+    toast('Uploading…'); const r = await fetch(`/api/products/${id}/images`, {method: 'POST', body: fd}); const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || r.statusText); e.target.value = ''; toast('Uploaded — now tick which shots they were'); loadImgs();
+  });
+  $('#pc_close', m).onclick = () => { m.remove(); route(); };
+  m.addEventListener('mousedown', e => { if (e.target === m) route(); });
+  load(); loadImgs();
 }
 async function refreshBB(id) { await safe(async () => { const r = await api('POST', `/api/products/${id}/refresh-bambuddy`); toast(`Updated from Bambuddy: ${r.grams}g, ${money(r.cost)} per plate`); route(); }); }
 
@@ -478,7 +526,7 @@ async function listings() {
   ${ready ? '' : '<br><b>Etsy isn’t ready for drafts yet</b> — connect (or re-authorise) it in <a href="#settings" style="color:var(--acc)">Settings</a> first.'}</div>
   <div class="wrap"><table><tr><th>Product</th><th>Category</th><th class="r">Price</th><th class="r">Photos</th><th>Status</th><th class="r">Views</th><th class="r">Favs</th><th class="r">Etsy qty / stock</th><th></th></tr>
   ${PRODUCTS.filter(p => p.active).map(p => `<tr><td>${esc(p.name)}</td><td class="mute">${esc((p.taxonomy_name || '').split(' › ').slice(-2).join(' › ')) || '—'}</td>
-    <td class="r">${money(p.price)}</td><td class="r">${p.n_images}</td>
+    <td class="r">${money(p.price)}</td><td class="r">${p.n_images} ${photoPill(p)}</td>
     <td>${p.etsy_listing_id ? `<span class="pill">${p.etsy_state ? esc(p.etsy_state) : 'Draft on Etsy'}</span>` : '<span class="mute">Not created</span>'}</td>
     <td class="r">${p.etsy_listing_id && p.etsy_synced ? p.etsy_views : '—'}</td><td class="r">${p.etsy_listing_id && p.etsy_synced ? p.etsy_favs : '—'}</td>
     <td class="r">${p.etsy_listing_id && p.etsy_synced ? `${p.etsy_qty ?? '—'} / ${p.stock} ${S.etsy_can_list && p.stock > 0 && p.etsy_qty !== p.stock ? `<button class="g" title="Set Etsy quantity to your stock" onclick="pushStock(${p.id})">push</button>` : ''}` : '—'}</td>
