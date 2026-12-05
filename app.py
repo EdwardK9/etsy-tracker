@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
 
-VERSION = "0.35.0"
+VERSION = "0.35.1"
 DB_PATH = os.environ.get("DB_PATH", "/data/etsy.db")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 
@@ -204,7 +204,8 @@ CREATE TABLE IF NOT EXISTS photo_checks (
   label TEXT NOT NULL,
   taken INTEGER DEFAULT 0,
   uploaded INTEGER DEFAULT 0,
-  rank INTEGER DEFAULT 0
+  rank INTEGER DEFAULT 0,
+  needs_item INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS product_supplies (
   product_id INTEGER NOT NULL,
@@ -355,6 +356,10 @@ def init_db():
     for k, v in DEFAULT_SETTINGS.items():
         con.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
     seed_templates(con)
+    if "needs_item" not in {r[1] for r in con.execute("PRAGMA table_info(photo_checks)")}:
+        con.execute("ALTER TABLE photo_checks ADD COLUMN needs_item INTEGER DEFAULT 0")
+        for cid, label in con.execute("SELECT id,label FROM photo_checks").fetchall():
+            con.execute("UPDATE photo_checks SET needs_item=? WHERE id=?", (1 if shot_needs_item(label) else 0, cid))
     for (pid,) in con.execute("SELECT id FROM products WHERE photo_list_init=0").fetchall():
         ensure_photo_list(con, pid)
     con.commit()
@@ -534,6 +539,15 @@ def default_photo_list(name):
     ]
 
 
+ITEM_WORD = {"holder": "battery", "stub": "tool", "dock": "charger"}
+
+
+def shot_needs_item(label):
+    """Shots that need the real battery / tool / charger in them (not just the printed part)."""
+    l = (label or "").lower()
+    return any(w in l for w in ("fitted", "hung on", "fit close-up", "video", "sliding", "hanging"))
+
+
 def ensure_photo_list(con, pid):
     """Give a product the default checklist the first time. Once set up, an emptied list stays empty."""
     r = con.execute("SELECT name, photo_list_init FROM products WHERE id=?", (pid,)).fetchone()
@@ -541,12 +555,13 @@ def ensure_photo_list(con, pid):
         return
     if not con.execute("SELECT 1 FROM photo_checks WHERE product_id=? LIMIT 1", (pid,)).fetchone():
         for i, label in enumerate(default_photo_list(r[0])):
-            con.execute("INSERT INTO photo_checks(product_id,label,rank) VALUES(?,?,?)", (pid, label, i))
+            con.execute("INSERT INTO photo_checks(product_id,label,rank,needs_item) VALUES(?,?,?,?)",
+                        (pid, label, i, 1 if shot_needs_item(label) else 0))
     con.execute("UPDATE products SET photo_list_init=1 WHERE id=?", (pid,))
 
 
 def photo_checks_of(pid):
-    return rows("SELECT id,label,taken,uploaded FROM photo_checks WHERE product_id=? ORDER BY rank,id", (pid,))
+    return rows("SELECT id,label,taken,uploaded,needs_item FROM photo_checks WHERE product_id=? ORDER BY rank,id", (pid,))
 
 
 @app.route("/api/products/<int:pid>/photo-checks", methods=["GET", "POST"])
@@ -558,7 +573,7 @@ def api_photo_checks(pid):
         if not label:
             return jsonify({"error": "Type what the photo is first."}), 400
         n = one("SELECT COALESCE(MAX(rank),-1) AS m FROM photo_checks WHERE product_id=?", (pid,))["m"]
-        db().execute("INSERT INTO photo_checks(product_id,label,rank) VALUES(?,?,?)", (pid, label, n + 1))
+        db().execute("INSERT INTO photo_checks(product_id,label,rank,needs_item) VALUES(?,?,?,?)", (pid, label, n + 1, 1 if shot_needs_item(label) else 0))
         db().execute("UPDATE products SET photo_list_init=1 WHERE id=?", (pid,))
         db().commit()
     else:
@@ -587,7 +602,7 @@ def api_photo_check(cid):
     d = request.get_json(force=True) or {}
     if "label" in d and str(d["label"]).strip():
         db().execute("UPDATE photo_checks SET label=? WHERE id=?", (str(d["label"]).strip(), cid))
-    for k in ("taken", "uploaded"):
+    for k in ("taken", "uploaded", "needs_item"):
         if k in d:
             db().execute(f"UPDATE photo_checks SET {k}=? WHERE id=?", (1 if d[k] else 0, cid))
     if d.get("uploaded"):  # can't upload a photo you haven't taken
@@ -606,7 +621,8 @@ def product_rows():
         (SELECT COUNT(*) FROM product_images i WHERE i.product_id=p.id) AS n_images,
         (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id) AS photos_total,
         (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.taken=1) AS photos_taken,
-        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.uploaded=1) AS photos_uploaded
+        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.uploaded=1) AS photos_uploaded,
+        (SELECT COUNT(*) FROM photo_checks c WHERE c.product_id=p.id AND c.needs_item=1 AND c.taken=0) AS photos_item_left
       FROM products p ORDER BY p.active DESC, p.name COLLATE NOCASE""")
     pack = {r["product_id"]: r["c"] for r in rows(
         "SELECT ps.product_id, SUM(ps.qty*s.unit_cost) AS c FROM product_supplies ps JOIN supplies s ON s.id=ps.supply_id GROUP BY ps.product_id")}
@@ -617,6 +633,7 @@ def product_rows():
         p["pack_cost"] = round(pack.get(p["id"]) or 0, 4)  # packaging from Supplies (bought via expenses, so not in sale COGS)
         p["full_cost"] = round(p["unit_cost"] + p["pack_cost"], 4)
         p["margin_est"] = round(p["price"] - p["full_cost"], 2)
+        p["item_word"] = ITEM_WORD[photo_kind(p["name"])]
     return ps
 
 

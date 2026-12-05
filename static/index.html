@@ -83,7 +83,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--acc);box-shadow:0 0 0
 input[type=checkbox]{accent-color:var(--acc)}
 label{display:block;font-size:12px;color:var(--mute);margin-bottom:5px;font-weight:500}
 .modal{position:fixed;inset:0;background:var(--over);backdrop-filter:blur(6px);display:flex;align-items:flex-start;justify-content:center;padding:40px 12px;overflow:auto;z-index:20}
-.modal>div{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;width:100%;max-width:580px;box-shadow:0 30px 80px #000a;animation:pop .15s ease-out}
+.modal>div{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px;width:100%;max-width:860px;box-shadow:0 30px 80px #000a;animation:pop .15s ease-out}
 @keyframes pop{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
 .modal h2{font-size:18px;text-transform:none;color:var(--text);letter-spacing:-.2px;margin:0 0 14px}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end}
@@ -338,15 +338,15 @@ async function products() {
 }
 function photoPill(p) {
   const t = p.photos_total, u = p.photos_uploaded, k = p.photos_taken;
-  const txt = !t ? 'Set up' : u >= t ? `✓ All ${t} uploaded` : `${u}/${t} uploaded`;
-  return `<button class="g ${t && u >= t ? 'good' : ''}" title="${t ? `${k} of ${t} taken, ${u} uploaded` : 'Photo checklist'}" onclick="photoChecklist(${p.id})">${txt}</button>`;
+  const txt = (!t ? 'Set up' : u >= t ? `✓ All ${t} uploaded` : `${u}/${t} uploaded`) + (p.photos_item_left ? ` <span style="color:var(--acc)">· ${p.photos_item_left} need ${esc(p.item_word)}</span>` : '');
+  return `<button class="g ${t && u >= t ? 'good' : ''}" title="${t ? `${k} of ${t} taken, ${u} uploaded${p.photos_item_left ? `; ${p.photos_item_left} still need the ${p.item_word}` : ''}` : 'Photo checklist'}" onclick="photoChecklist(${p.id})">${txt}</button>`;
 }
 function photoChecklist(id) {
   const p = PRODUCTS.find(x => x.id === id) || {};
   const m = modal(`<h2 style="margin-top:0">Listing photos — ${esc(p.name)}</h2>
     <div class="note" style="margin-top:0">Tick <b>Taken</b> when you've shot it and <b>Uploaded</b> once it's on this product's photos (they go to Etsy with the listing). Click any line to reword it.</div>
     <div id="pc_sum" style="margin:8px 0;font-weight:600"></div>
-    <div class="wrap"><table class="nosort"><tr><th>Shot</th><th style="text-align:center">Taken</th><th style="text-align:center">Uploaded</th><th></th></tr><tbody id="pc_rows"></tbody></table></div>
+    <div class="wrap"><table class="nosort"><tr><th>Shot</th><th style="text-align:center;width:1%">Needs ${esc(p.item_word || 'item')}</th><th style="text-align:center;width:1%">Taken</th><th style="text-align:center;width:1%">Uploaded</th><th></th></tr><tbody id="pc_rows"></tbody></table></div>
     <div class="bar" style="margin:10px 0"><input id="pc_new" placeholder="Add another shot…" style="flex:1"><button class="b alt" id="pc_add">Add</button></div>
     <div id="pc_imgs" style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0"></div>
     <div class="bar"><label class="b alt" style="cursor:pointer;margin:0">+ Upload photos<input type="file" multiple accept="image/png,image/jpeg,image/gif" hidden id="pc_file"></label>
@@ -354,14 +354,22 @@ function photoChecklist(id) {
   let L = [];
   const draw = () => {
     const t = L.length, k = L.filter(c => c.taken).length, u = L.filter(c => c.uploaded).length;
-    $('#pc_sum', m).innerHTML = !t ? '<span class="mute">No shots on the list.</span>' : u >= t ? `<span class="good">✓ All ${t} shots taken and uploaded</span>` : `${k} of ${t} taken · ${u} of ${t} uploaded`;
-    $('#pc_rows', m).innerHTML = L.map(c => `<tr><td><input data-lab="${c.id}" value="${esc(c.label)}" style="border:none;background:transparent;width:100%;padding:2px 0;${c.uploaded ? 'text-decoration:line-through;opacity:.6' : ''}"></td>
+    const need = L.filter(c => c.needs_item), needLeft = need.filter(c => !c.taken).length, w = esc(p.item_word || 'item');
+    $('#pc_sum', m).innerHTML = (!t ? '<span class="mute">No shots on the list.</span>' : u >= t ? `<span class="good">✓ All ${t} shots taken and uploaded</span>` : `${k} of ${t} taken · ${u} of ${t} uploaded`)
+      + (need.length ? `<div style="font-weight:400;font-size:13px;margin-top:4px" class="${needLeft ? '' : 'good'}">${needLeft ? `<span style="color:var(--acc)">●</span> ${needLeft} of ${need.length} shots that need the ${w} still to take — do these before the ${w} goes back.` : `✓ All the shots that need the ${w} are taken.`}</div>` : '');
+    $('#pc_rows', m).innerHTML = L.map(c => `<tr><td style="white-space:normal;width:100%"><textarea data-lab="${c.id}" rows="1" style="border:none;background:transparent;width:100%;min-width:140px;display:block;padding:2px 0;resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4;${c.uploaded ? 'text-decoration:line-through;opacity:.6' : ''}">${esc(c.label)}</textarea></td>
+      <td style="text-align:center"><button class="g" data-k2="needs_item" data-id="${c.id}" data-v="${c.needs_item ? 0 : 1}" title="${c.needs_item ? `Needs the real ${esc(p.item_word)} in the shot — click to change` : `Printed part only — click if it needs the ${esc(p.item_word)}`}" style="padding:3px 8px;white-space:nowrap;${c.needs_item ? 'border-color:var(--acc);color:var(--acc)' : 'opacity:.45'}">${c.needs_item ? '● Yes' : 'No'}</button></td>
       <td style="text-align:center"><input type="checkbox" style="width:auto" data-k="taken" data-id="${c.id}" ${c.taken ? 'checked' : ''}></td>
       <td style="text-align:center"><input type="checkbox" style="width:auto" data-k="uploaded" data-id="${c.id}" ${c.uploaded ? 'checked' : ''}></td>
       <td><button class="g" data-rm="${c.id}" title="Remove from this product's list">✕</button></td></tr>`).join('');
+    m.querySelectorAll('[data-k2]').forEach(b => b.onclick = () => safe(async () => { await api('PUT', `/api/photo-checks/${b.dataset.id}`, {needs_item: +b.dataset.v}); load(); }));
     m.querySelectorAll('[data-k]').forEach(b => b.onchange = () => safe(async () => {
       await api('PUT', `/api/photo-checks/${b.dataset.id}`, {[b.dataset.k]: b.checked}); load();
     }));
+    const fit = i => { i.style.height = 'auto'; i.style.height = i.scrollHeight + 'px'; };
+    requestAnimationFrame(() => m.querySelectorAll('[data-lab]').forEach(fit));
+    window.onresize = () => m.isConnected && m.querySelectorAll('[data-lab]').forEach(fit);
+    m.querySelectorAll('[data-lab]').forEach(i => { i.oninput = () => fit(i); i.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); } }; });
     m.querySelectorAll('[data-lab]').forEach(i => i.onchange = () => safe(async () => { await api('PUT', `/api/photo-checks/${i.dataset.lab}`, {label: i.value}); load(); }));
     m.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => safe(async () => { await api('DELETE', `/api/photo-checks/${b.dataset.rm}`); load(); }));
   };
